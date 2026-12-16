@@ -3,8 +3,10 @@
 # put it in the image. The brand images are already in the repo (assets/).
 #
 # The server describes the newest Linux build in /downloads/desktop/linux.json:
-#   {"version":"3.9.1","file":"Migood-Games-3.9.1.tar.gz",
-#    "url":"/downloads/desktop/Migood-Games-3.9.1.tar.gz","size":109597637,"sha256":"..."}
+#   {"version":"3.14.2","file":"Migood-Games-3.14.2-x86_64.AppImage",
+#    "url":"/downloads/desktop/Migood-Games-3.14.2-x86_64.AppImage","size":111523905,"sha256":"..."}
+# (an AppImage since 3.14.2, a .tar.gz before; both are saved under their own
+# kind: assets/migood-games-<version>.AppImage or .tar.gz)
 # The download must match that size and sha256 exactly: a half-downloaded or
 # swapped file must never end up in an image.
 #
@@ -28,7 +30,11 @@ for s in $SERVERS; do
   # Only plain values: they end up in a file name and a URL.
   [[ "$ver" =~ ^[0-9A-Za-z.+-]+$ && "$url" == /* && "$size" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{64}$ ]] || continue
 
-  out="$ASSETS/migood-games-$ver.tar.gz"
+  case "$url" in
+    *.AppImage|*.appimage) ext=AppImage ;;
+    *) ext=tar.gz ;;
+  esac
+  out="$ASSETS/migood-games-$ver.$ext"
   if [ -s "$out" ] && [ "$(sha256sum "$out" | cut -d' ' -f1)" = "$sha" ]; then
     echo "already have $out (sha256 ok)"
   else

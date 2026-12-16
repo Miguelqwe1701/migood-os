@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Keeps the Migood Games app up to date on Migood OS (runs as root).
 
-The app's Linux build (a tar.gz) can't update itself: electron-updater only
-updates the Windows app. So the OS does it, the same way for every PC:
+The app's Linux build (an AppImage since 3.14.2, a tar.gz before) can't
+update itself here: electron-updater only updates the Windows app. So the OS does it, the same way for every PC:
 
   migood-app-update                  check the Migood server (linux.json); if
                                      there's a newer app, download it, check
@@ -10,13 +10,17 @@ updates the Windows app. So the OS does it, the same way for every PC:
                                      at the next start-up if the app is open
   migood-app-update --apply-staged   install a download waiting from last time
                                      (at start-up, before anyone logs in)
-  migood-app-update --install-tarball FILE [--version V]
-                                     install from a file (the ISO build uses this)
+  migood-app-update --install FILE [--version V]
+                                     install from an .AppImage or .tar.gz file
+                                     (the ISO build uses this; --install-tarball
+                                     is the old name and still works)
   migood-app-update --refresh        rewrite the launcher, autostart, link
                                      handler and AppArmor profile for the app
                                      that's already installed
 
-Installing = unpack next to the old app, swap folders, then the setup the app
+Installing = unpack next to the old app (an AppImage is a small starter
+program with a squashfs, a packed folder, glued on its end: we unpack that
+folder with unsquashfs and never run the download), swap folders, then the setup the app
 needs on Ubuntu 24.04: chrome-sandbox owned by root with the setuid bit, an
 AppArmor profile that allows its sandbox, the launcher (with migood:// links)
 and autostart in the tray (--hidden). A failed install leaves the old app.
@@ -25,6 +29,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -49,6 +54,9 @@ APP = "/opt/migood-games"
 BIN = APP + "/migood-games"
 VERSION_FILE = "/usr/share/migood-os/migood-games.version"
 STAGED = os.path.join(STATE, "app-staged")
+# The download waiting to be installed. Before 3.14.2 it was always a tar.gz
+# called app.tar.gz; that name is still read so nothing staged is lost.
+STAGED_FILES = ("app.download", "app.tar.gz")
 
 
 def log(msg):
@@ -83,6 +91,17 @@ def sha256_of(path):
 
 # ---------- install ----------
 
+def kind_of(path):
+    """"appimage" or "tar", from the first bytes of the file (not its name)."""
+    with open(path, "rb") as f:
+        head = f.read(4)
+    if head == b"\x7fELF":
+        return "appimage"
+    if head[:2] == b"\x1f\x8b" or tarfile.is_tarfile(path):
+        return "tar"
+    raise ValueError("the app download is neither an AppImage nor a tar.gz")
+
+
 def safe_members(tar):
     """Strip the top folder (Migood-Games-3.14.1-x64/...) and refuse anything
     that would land outside the app folder or link out of it."""
@@ -100,15 +119,64 @@ def safe_members(tar):
         yield m
 
 
-def install_tarball(path, version):
+def squashfs_offset(path):
+    """Where the packed folder starts inside an AppImage: right after the
+    starter program, i.e. after its ELF section table (64-bit only)."""
+    with open(path, "rb") as f:
+        elf = f.read(64)
+    if len(elf) < 64 or elf[:4] != b"\x7fELF" or elf[4] != 2:
+        raise ValueError("not a 64-bit AppImage")
+    endian = "<" if elf[5] == 1 else ">"
+    shoff, = struct.unpack_from(endian + "Q", elf, 0x28)
+    shentsize, shnum = struct.unpack_from(endian + "HH", elf, 0x3A)
+    offset = shoff + shentsize * shnum
+    with open(path, "rb") as f:
+        f.seek(offset)
+        if f.read(4) != b"hsqs":
+            raise ValueError("no squashfs found inside the AppImage")
+    return offset
+
+
+def check_links(folder):
+    """Every symlink in the unpacked app must point inside the app."""
+    top = os.path.realpath(folder)
+    for d, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            p = os.path.join(d, name)
+            if os.path.islink(p):
+                target = os.path.realpath(p)
+                if target != top and not target.startswith(top + os.sep):
+                    raise ValueError(f"unsafe link in the app: {os.path.relpath(p, folder)}")
+
+
+def unpack_appimage(path, new):
+    """Unpack the AppImage's folder into `new` (which must not exist yet)."""
+    offset = squashfs_offset(path)
+    if not shutil.which("unsquashfs"):
+        raise ValueError("unsquashfs is missing (install squashfs-tools)")
+    r = subprocess.run(["unsquashfs", "-no-xattrs", "-no-progress", "-quiet",
+                        "-o", str(offset), "-d", new, path], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ValueError(f"unsquashfs failed: {(r.stderr or r.stdout).strip()[-300:]}")
+    check_links(new)
+    # The folder itself comes out with the AppImage's permissions; make sure
+    # everyone can get into it (the app runs as the user, not root).
+    os.chmod(new, 0o755)
+
+
+def install_file(path, version):
     app, new, old = p(APP), p(APP) + ".new", p(APP) + ".old"
     shutil.rmtree(new, ignore_errors=True)
-    os.makedirs(new)
+    os.makedirs(os.path.dirname(app), exist_ok=True)  # /opt
     try:
-        with tarfile.open(path) as tar:
-            tar.extractall(new, members=list(safe_members(tar)), filter="tar")
+        if kind_of(path) == "appimage":
+            unpack_appimage(path, new)
+        else:
+            os.makedirs(new)
+            with tarfile.open(path) as tar:
+                tar.extractall(new, members=list(safe_members(tar)), filter="tar")
         if not os.access(os.path.join(new, "migood-games"), os.X_OK):
-            raise ValueError("the archive has no migood-games program")
+            raise ValueError("the download has no migood-games program")
     except Exception:
         shutil.rmtree(new, ignore_errors=True)
         raise
@@ -122,6 +190,26 @@ def install_tarball(path, version):
         f.write(version + "\n")
     refresh()
     log(f"Migood Games {version} installed")
+
+
+install_tarball = install_file  # the old name
+
+
+def version_from_name(path):
+    """migood-games-3.14.2.AppImage / Migood-Games-3.14.2-x86_64.AppImage -> 3.14.2"""
+    name = os.path.basename(path)
+    for ext in (".AppImage", ".appimage", ".tar.gz"):
+        if name.endswith(ext):
+            name = name[: -len(ext)]
+    for pre in ("migood-games-", "Migood-Games-"):
+        if name.startswith(pre):
+            name = name[len(pre):]
+    for arch in ("-x86_64", "-x64", "-amd64"):
+        if name.endswith(arch):
+            name = name[: -len(arch)]
+    if not name[:1].isdigit():
+        raise ValueError(f"can't tell the app version from {os.path.basename(path)}; add --version")
+    return name
 
 
 DESKTOP = """[Desktop Entry]
@@ -223,10 +311,11 @@ def check():
     if have and version_key(info["version"]) <= version_key(have):
         log(f"Migood Games {have} is up to date")
         return 0
+    shutil.rmtree(STAGED, ignore_errors=True)  # an older download waiting
     os.makedirs(STAGED, exist_ok=True)
-    tgz = os.path.join(STAGED, "app.tar.gz")
+    dl = os.path.join(STAGED, STAGED_FILES[0])
     log(f"downloading Migood Games {info['version']} (have {have or 'none'})")
-    download(server, info, tgz)
+    download(server, info, dl)
     with open(os.path.join(STAGED, "version"), "w") as f:
         f.write(info["version"])
     if app_running():
@@ -236,23 +325,26 @@ def check():
 
 
 def apply_staged():
-    tgz, ver = os.path.join(STAGED, "app.tar.gz"), os.path.join(STAGED, "version")
-    if not (os.path.exists(tgz) and os.path.exists(ver)):
+    ver = os.path.join(STAGED, "version")
+    dl = next((os.path.join(STAGED, n) for n in STAGED_FILES
+               if os.path.exists(os.path.join(STAGED, n))), None)
+    if not (dl and os.path.exists(ver)):
         return 0
     with open(ver) as f:
         version = f.read().strip()
-    install_tarball(tgz, version)
+    install_file(dl, version)
     shutil.rmtree(STAGED, ignore_errors=True)
     return 0
 
 
 def main(argv):
-    if "--install-tarball" in argv:
-        path = argv[argv.index("--install-tarball") + 1]
-        version = argv[argv.index("--version") + 1] if "--version" in argv else \
-            os.path.basename(path).replace(".tar.gz", "").replace("migood-games-", "")
-        install_tarball(path, version)
-        return 0
+    for opt in ("--install", "--install-tarball"):
+        if opt in argv:
+            path = argv[argv.index(opt) + 1]
+            version = argv[argv.index("--version") + 1] if "--version" in argv \
+                else version_from_name(path)
+            install_file(path, version)
+            return 0
     if "--refresh" in argv:
         return 0 if refresh() else 1
     if "--apply-staged" in argv:

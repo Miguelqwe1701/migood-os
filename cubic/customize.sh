@@ -308,9 +308,13 @@ say "10/10 Migood Games desktop app"
 # autostart in the tray. Installed PCs get new app versions from the
 # migood-app-update timer; the app's own updater only works on Windows.
 chmod 755 /usr/lib/migood-os/migood-app-update
-APP_TGZ="$(ls "$ASSETS"/migood-games-*.tar.gz 2>/dev/null | sort -V | tail -1 || true)"
-if [ -n "$APP_TGZ" ]; then
-  /usr/lib/migood-os/migood-app-update --install-tarball "$APP_TGZ" \
+# The app comes as an AppImage (3.14.2+) or a .tar.gz (older); unsquashfs
+# unpacks the AppImage without running it.
+try_install squashfs-tools
+APP_PKG="$(ls "$ASSETS"/migood-games-*.AppImage "$ASSETS"/migood-games-*.tar.gz 2>/dev/null \
+  | sort -V | tail -1 || true)"
+if [ -n "$APP_PKG" ]; then
+  /usr/lib/migood-os/migood-app-update --install "$APP_PKG" \
     || warn "Migood Games didn't install"
 elif [ -d /opt/migood-games ]; then
   # Download failed (e.g. the Migood server was down), but this image was made
@@ -318,7 +322,7 @@ elif [ -d /opt/migood-games ]; then
   warn "no new Migood Games app downloaded; kept the one already in the image"
   /usr/lib/migood-os/migood-app-update --refresh || true
 else
-  warn "no assets/migood-games-*.tar.gz, desktop app not installed"
+  warn "no assets/migood-games-*.AppImage or .tar.gz, desktop app not installed"
 fi
 # (No more patching the app's code: Migood Games 3.14+ does sleep sign-in,
 # screen sharing and Remote Play input itself.)
