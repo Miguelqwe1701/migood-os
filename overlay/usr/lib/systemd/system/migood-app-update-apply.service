@@ -3,7 +3,7 @@ Description=Migood OS: install a Migood Games update downloaded while the app wa
 DefaultDependencies=no
 After=local-fs.target
 Before=display-manager.service gdm.service
-ConditionPathExists=/var/lib/migood-os/app-staged/app.tar.gz
+ConditionPathExists=/var/lib/migood-os/app-staged/version
 
 [Service]
 Type=oneshot

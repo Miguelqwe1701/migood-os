@@ -56,7 +56,10 @@ jobs:
         with:
           fetch-depth: 0  # all history + tags: the update bundle compares versions
       - name: Unit tests
-        run: python3 -m unittest discover tests -v
+        run: |
+          # squashfs-tools: the Migood Games AppImage tests unpack a real squashfs.
+          sudo apt-get install -y -q squashfs-tools >/dev/null
+          python3 -m unittest discover tests -v
       - name: Lint (shellcheck errors, pyflakes)
         run: |
           pip install -q pyflakes shellcheck-py
